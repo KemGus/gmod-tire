@@ -6,6 +6,15 @@ radius, width and sidewall - physically soft tread on a sprung hub, no dependenc
 
 **Steam Workshop:** https://steamcommunity.com/sharedfiles/filedetails/?id=3860763901
 
+## Install
+
+**Steam Workshop (recommended):** subscribe at
+https://steamcommunity.com/sharedfiles/filedetails/?id=3860763901
+
+**Manual:** download `gtire.gma` from the latest
+[release](https://github.com/KemGus/gmod-tire/releases) and drop it into
+`garrysmod/addons` - no extraction needed. Alternatively unzip `gtire.zip` there.
+
 ## Features
 
 - Physically soft tires: the tread is a separate sprung body around the rim-sized hub,
