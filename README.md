@@ -6,6 +6,7 @@ radius, width and sidewall - physically soft tread on a sprung hub, no dependenc
 
 **Steam Workshop:** https://steamcommunity.com/sharedfiles/filedetails/?id=3860763901
 
+AI Disclosure: it's been here. 
 ## Install
 
 **Steam Workshop (recommended):** subscribe at
