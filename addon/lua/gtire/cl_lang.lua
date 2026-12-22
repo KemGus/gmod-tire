@@ -1,0 +1,6 @@
+language.Add("tool.gtire.name", "GTire")
+language.Add("tool.gtire.desc", "Spawn parametric tires, or replace a wheel prop with a tire of the same size")
+language.Add("tool.gtire.left", "Spawn a tire")
+language.Add("tool.gtire.right", "Replace the prop you look at with a tire of the same size; on a tire, stack copies of it")
+language.Add("tool.gtire.reload", "Copy the settings of a tire / measure a prop")
+language.Add("Undone_gtire_wheel", "Undone GTire")

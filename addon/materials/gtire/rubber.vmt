@@ -1,0 +1,11 @@
+"VertexLitGeneric"
+{
+	"$basetexture" "vgui/white"
+	"$color2" "[1 1 1]"
+	"$surfaceprop" "rubber"
+	"$halflambert" "1"
+	"$phong" "1"
+	"$phongexponent" "6"
+	"$phongboost" "0.4"
+	"$phongfresnelranges" "[1 1 1]"
+}

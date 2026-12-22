@@ -1,0 +1,10 @@
+*.log
+__pycache__/
+research/results/*.tmp
+tests/last_run.json
+
+AGENTS.md
+docs/
+research/
+tests/
+workshop/
