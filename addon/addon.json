@@ -1,6 +1,12 @@
 {
-	"title":	"GTire - Soft Body Tires",
-	"type":		"tool",
-	"tags":		[ "build", "realism" ],
-	"ignore":	[]
+	"title": "GTire - Soft Body Tires",
+	"type": "tool",
+	"tags": [
+		"build",
+		"realism"
+	],
+	"ignore": [
+		"lua/gtire/cl_debug.lua",
+		"lua/gtire/sv_debug.lua"
+	]
 }

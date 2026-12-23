@@ -1,6 +1,6 @@
 -- GTire: standalone parametric tire/wheel entity. No dependencies on ACE, Primitive or any other addon.
 GTire = GTire or {}
-GTire.Version = "0.1"
+GTire.Version = "1.0.1"
 
 GTire.MODE_REAL, GTire.MODE_SIMPLE, GTire.MODE_HOLO = 0, 1, 2
 GTire.DEFAULT_ANGVEL = 90000 -- deg/s; stock gmod cap is ~7272, which limits a 16.6u wheel to ~122 km/h
@@ -30,29 +30,43 @@ CreateConVar("gtire_hullsides", "0", {FCVAR_ARCHIVE, FCVAR_REPLICATED},
 AddCSLuaFile("gtire/cl_mesh.lua")
 AddCSLuaFile("gtire/cl_lang.lua")
 AddCSLuaFile("gtire/cl_options.lua")
-AddCSLuaFile("gtire/cl_debug.lua")
+-- developer tools ship only in dev checkouts; release builds leave them out
+if file.Exists("gtire/cl_debug.lua", "LUA") then AddCSLuaFile("gtire/cl_debug.lua") end
 
 if CLIENT then
 	include("gtire/cl_mesh.lua")
 	include("gtire/cl_lang.lua")
 	include("gtire/cl_options.lua")
-	include("gtire/cl_debug.lua")
+	if file.Exists("gtire/cl_debug.lua", "LUA") then include("gtire/cl_debug.lua") end
 	return
 end
 
-include("gtire/sv_debug.lua")
+if file.Exists("gtire/sv_debug.lua", "LUA") then include("gtire/sv_debug.lua") end
 include("gtire/sv_latches.lua")
 include("gtire/sv_torque.lua")
 include("gtire/sv_ace.lua")
 
 function GTire.ApplyAngCap()
-	if not GetConVar("gtire_raise_angvel"):GetBool() then return false end
-	local want = GetConVar("gtire_maxangvel"):GetFloat()
 	local ps = physenv.GetPerformanceSettings()
-	if ps.MaxAngularVelocity >= want then return false end
-	GTire.OrigAngVel = GTire.OrigAngVel or ps.MaxAngularVelocity
+	local cur = ps.MaxAngularVelocity
+	if not GetConVar("gtire_raise_angvel"):GetBool() then
+		if GTire.SetAngVel and math.abs(cur - GTire.SetAngVel) < 1 then
+			ps.MaxAngularVelocity = GTire.OrigAngVel
+			physenv.SetPerformanceSettings(ps)
+		end
+		GTire.SetAngVel, GTire.OrigAngVel = nil, nil
+		return false
+	end
+	local want = GetConVar("gtire_maxangvel"):GetFloat()
+	if GTire.SetAngVel and math.abs(cur - GTire.SetAngVel) < 1 then
+		want = math.max(want, GTire.OrigAngVel)
+	elseif cur >= want then
+		return false
+	end
+	GTire.OrigAngVel = GTire.OrigAngVel or cur
 	ps.MaxAngularVelocity = want
 	physenv.SetPerformanceSettings(ps)
+	GTire.SetAngVel = want
 	return true, GTire.OrigAngVel, want
 end
 

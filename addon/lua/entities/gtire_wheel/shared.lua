@@ -2,7 +2,7 @@ ENT.Type = "anim"
 ENT.Base = "base_anim"
 ENT.PrintName = "GTire"
 ENT.Category = "GTire"
-ENT.Author = "Yaroslav"
+ENT.Author = "KemGus"
 ENT.Spawnable = true
 ENT.AdminOnly = false
 ENT.Editable = true
@@ -10,14 +10,27 @@ ENT.RenderGroup = RENDERGROUP_BOTH
 
 function ENT:SetupDataTables()
 	local L = GTire.Limits
-	self:NetworkVar("Float", 0, "Radius", {KeyName = "radius", Edit = {type = "Float", order = 1, min = L.rmin, max = L.rmax, category = "Size"}})
-	self:NetworkVar("Float", 1, "Width",  {KeyName = "width",  Edit = {type = "Float", order = 2, min = L.wmin, max = L.wmax, category = "Size"}})
-	self:NetworkVar("Float", 2, "Aspect", {KeyName = "aspect", Edit = {type = "Float", order = 3, min = 0.1, max = 1, category = "Size"}})
+	-- range enforcement on every path (properties menu, dupes, tool, lua): wrapping self.SetX alone
+	-- misses the properties menu, so the KeyValue setter must be the same clamped function
+	local function ranged(ent, typename, index, name, data)
+		ent:NetworkVar(typename, index, name, data)
+		local set, lo, hi = ent["Set" .. name], data.Edit.min, data.Edit.max
+		local function clamped(e, v)
+			v = tonumber(v)
+			if not v or v ~= v then return end
+			set(e, math.Clamp(v, lo, hi))
+		end
+		ent["Set" .. name] = clamped
+		ent:SetupKeyValue(data.KeyName, typename, clamped, ent["Get" .. name], data)
+	end
+	ranged(self, "Float", 0, "Radius", {KeyName = "radius", Edit = {type = "Float", order = 1, min = L.rmin, max = L.rmax, category = "Size"}})
+	ranged(self, "Float", 1, "Width",  {KeyName = "width",  Edit = {type = "Float", order = 2, min = L.wmin, max = L.wmax, category = "Size"}})
+	ranged(self, "Float", 2, "Aspect", {KeyName = "aspect", Edit = {type = "Float", order = 3, min = 0.1, max = 1, category = "Size"}})
 	self:NetworkVar("Int",   0, "Mode",   {KeyName = "mode",   Edit = {type = "Combo", order = 4, category = "Render",
 		values = {["Realistic (flexing tire)"] = 0, ["Simplified (HL2 tire model)"] = 1}}})
-	self:NetworkVar("Float", 3, "Pressure", {KeyName = "pressure", Edit = {type = "Float", order = 5, min = 0, max = 1, category = "Softness"}})
-	self:NetworkVar("Float", 4, "Softness", {KeyName = "softness", Edit = {type = "Float", order = 6, min = 0, max = 2, category = "Softness"}})
-	self:NetworkVar("Float", 5, "TireMass", {KeyName = "mass", Edit = {type = "Float", order = 7, min = 0.5, max = 5000, category = "Physics"}})
+	ranged(self, "Float", 3, "Pressure", {KeyName = "pressure", Edit = {type = "Float", order = 5, min = 0, max = 1, category = "Softness"}})
+	ranged(self, "Float", 4, "Softness", {KeyName = "softness", Edit = {type = "Float", order = 6, min = 0, max = 2, category = "Softness"}})
+	ranged(self, "Float", 5, "TireMass", {KeyName = "mass", Edit = {type = "Float", order = 7, min = 0.5, max = 5000, category = "Physics"}})
 	self:NetworkVar("Vector", 0, "AxleDir")   -- local-space axle direction (unit)
 	self:NetworkVar("Vector", 1, "RubberColor", {KeyName = "rubbercolor", Edit = {type = "VectorColor", order = 8, category = "Colors"}})
 	self:NetworkVar("Vector", 2, "RimColor",    {KeyName = "rimcolor",    Edit = {type = "VectorColor", order = 9, category = "Colors"}})
@@ -27,7 +40,7 @@ function ENT:SetupDataTables()
 	-- soft tires: size the spring for the weight this tire really carries instead of 10x its own mass
 	self:NetworkVar("Bool", 2, "AutoFit",   {KeyName = "autofit",   Edit = {type = "Boolean", order = 12, category = "Softness"}})
 	-- advanced, soft tires: the tread body's mass and inertia, as a share of the tire's, on top of the hub's
-	self:NetworkVar("Float", 7, "TreadShare", {KeyName = "treadshare", Edit = {type = "Float", order = 13, min = GTire.TREAD_MIN, max = GTire.TREAD_MAX, category = "Advanced"}})
+	ranged(self, "Float", 7, "TreadShare", {KeyName = "treadshare", Edit = {type = "Float", order = 13, min = GTire.TREAD_MIN, max = GTire.TREAD_MAX, category = "Advanced"}})
 
 	if SERVER then
 		self:SetRadius(16.6) self:SetWidth(10.8) self:SetAspect(0.55)
@@ -41,13 +54,14 @@ function ENT:SetupDataTables()
 			self:NetworkVarNotify(n, function() self:QueueRebuild() end)
 		end
 		-- pressure is spring tuning, not shape: retune in place instead of rebuilding (ENT.RetuneSpring)
-		self:NetworkVarNotify("Pressure", function() self:RetuneSpring() end)
+		self:NetworkVarNotify("Pressure", function(_, _, _, nw) self:RetuneSpring(nw) end)
 	end
 end
 
 function ENT:GetAxleLocal()
 	local ax = Vector(self:GetAxleDir())
-	if ax:LengthSqr() < 0.5 then ax = Vector(0, 1, 0) end
+	local l = ax:LengthSqr()
+	if not (l >= 0.5 and l < math.huge) then ax = Vector(0, 1, 0) end
 	ax:Normalize()
 	return ax
 end

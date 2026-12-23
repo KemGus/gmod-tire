@@ -1,3 +1,8 @@
+cleanup.Register("gtire_wheel")
+if SERVER then
+	CreateConVar("sbox_maxgtire_wheel", "50", FCVAR_ARCHIVE, "Maximum GTires a player can spawn (-1 = no limit).")
+end
+
 TOOL.Category = "Construction"
 TOOL.Name = "#tool.gtire.name"
 
@@ -43,6 +48,7 @@ function TOOL:LeftClick(tr)
 	if not tr.Hit then return false end
 	if CLIENT then return true end
 	local ply = self:GetOwner()
+	if not ply:CheckLimit("gtire_wheel") then return false end
 	local e = ents.Create("gtire_wheel")
 	if not IsValid(e) then return false end
 	self:Apply(e)
@@ -51,6 +57,7 @@ function TOOL:LeftClick(tr)
 	e:Spawn() e:Activate()
 	own(e, ply)
 	undo.Create("gtire_wheel") undo.AddEntity(e) undo.SetPlayer(ply) undo.Finish()
+	ply:AddCount("gtire_wheel", e)
 	ply:AddCleanup("gtire_wheel", e)
 	return true
 end
@@ -116,6 +123,7 @@ function GTire.Replace(prop, template, ply)
 	if IsValid(pp) then duplicator.StoreEntityModifier(e, "gtire_inertia", {I = pp:GetInertia(), mass = pp:GetMass()}) end
 	e:Spawn() e:Activate()
 	own(e, IsValid(ply) and ply or prop.CPPIGetOwner and prop:CPPIGetOwner())
+	if IsValid(ply) then ply:AddCount("gtire_wheel", e) ply:AddCleanup("gtire_wheel", e) end
 	local np = e:GetPhysicsObject()
 	if IsValid(np) then
 		if vel then np:SetVelocity(vel) np:SetAngleVelocity(avel) end
@@ -249,6 +257,7 @@ function TOOL:RightClick(tr)
 	if not IsValid(prop:GetPhysicsObject()) then return false end
 	if CLIENT then return true end
 	local ply = self:GetOwner()
+	if not ply:CheckLimit("gtire_wheel") then return false end
 	local e, roundness = GTire.Replace(prop, function(e)
 		e:SetAspect(math.Clamp(self:GetClientNumber("aspect"), 0.1, 1))
 		e:SetPressure(math.Clamp(self:GetClientNumber("pressure"), 0, 1))

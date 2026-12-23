@@ -255,16 +255,17 @@ local LOAD_PER_KG, ZETA, AXIAL = 10, 0.45, 8
 local BUMP_RUBBER = 0.06 -- share of the sidewall left between rim and road when the rim strikes
 local REST_DRIFT, REST_TIME = 0.15, 0.5 -- rest sleep: u, s
 
-function GTire.SoftParams(e)
+function GTire.SoftParams(e, pressure)
+	pressure = pressure or e:GetPressure()
 	local r, w = e:GetRadius(), e:GetWidth()
 	local h = GTire.SidewallHeight(r, e:GetAspect())
-	local travel = math.Clamp(h * (0.15 + 0.5 * e:GetSoftness() * (1 - e:GetPressure())), 0.3, h * 0.85)
+	local travel = math.Clamp(h * (0.15 + 0.5 * e:GetSoftness() * (1 - pressure)), 0.3, h * 0.85)
 	-- toward 0 pressure the tread can fold down to the rim whatever the softness
-	travel = Lerp((1 - e:GetPressure()) ^ 4, travel, h * 0.9)
+	travel = Lerp((1 - pressure) ^ 4, travel, h * 0.9)
 	local load = e:GetAutoFit() and e._fitLoad or e:GetTireMass() * LOAD_PER_KG
 	local g = math.max(physenv.GetGravity():Length(), 1)
 	-- the load sits on half the travel, and on nearly all of it as the pressure goes to 0 (a flat runs on its rim)
-	local k = load * g / ((0.5 + 0.45 * (1 - e:GetPressure()) ^ 4) * travel)
+	local k = load * g / ((0.5 + 0.45 * (1 - pressure) ^ 4) * travel)
 	local c = 2 * ZETA * math.sqrt(k * load)
 	-- The bump stop is the visible rim with the squashed rubber under it, not the travel: sized from the travel it sat
 	-- well outside the drawn rim, and the tire stopped hard with rubber still left to squash.
@@ -414,8 +415,11 @@ function ENT:BuildPhysics()
 	p:SetDamping(0, 0)
 	-- a replaced wheel keeps the inertia its builder gave it (scaled with any later mass change): suspensions held
 	-- by ballsockets were tuned around it, and the collider's own let the wheels steer under load
+	-- dupes are player-supplied: only trust a finite positive vector and mass
 	local ki = self.EntityMods and self.EntityMods.gtire_inertia
-	local I = ki and ki.I and ki.mass and ki.mass > 0 and ki.I * (m / ki.mass)
+	local function fin(v) return v == v and v > 0 and v < math.huge end
+	local I = ki and isvector(ki.I) and fin(ki.I.x) and fin(ki.I.y) and fin(ki.I.z)
+		and fin(ki.mass or -1) and ki.I * (m / ki.mass)
 	if I then p:SetInertia(I) end
 	p:EnableMotion(not frozen)
 	if vel then p:SetVelocity(vel) p:SetAngleVelocity(avel) end
@@ -758,7 +762,6 @@ function GTire.SoftStep(hub, dt)
 	end
 	return J
 end
-hook.Remove("Tick", "GTire_Soft")
 
 -- The controller holds the hub and the ring and calls this once per physics step for each (a frozen or sleeping
 -- object is not called). The spring is worked out on whichever call of a step comes first; the second call of the
@@ -836,9 +839,9 @@ end
 
 -- Pressure (and AutoFit's load) is spring tuning, not shape: the collider never depends on it (the bump stop
 -- comes from radius and sidewall), so it retunes in place instead of rebuilding and re-seating constraints.
-function ENT:RetuneSpring()
+function ENT:RetuneSpring(pressure)
 	if not self._sp then return end
-	local sp = GTire.SoftParams(self)
+	local sp = GTire.SoftParams(self, pressure)
 	self._sp.k, self._sp.c, self._sp.travel = sp.k, sp.c, sp.travel
 end
 

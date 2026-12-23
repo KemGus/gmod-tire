@@ -8,3 +8,6 @@ docs/
 research/
 tests/
 workshop/
+
+# developer tools, not part of the addon
+addon/lua/gtire/*_debug.lua
