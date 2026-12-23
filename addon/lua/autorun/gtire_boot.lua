@@ -1,6 +1,6 @@
 -- GTire: standalone parametric tire/wheel entity. No dependencies on ACE, Primitive or any other addon.
 GTire = GTire or {}
-GTire.Version = "1.0.1"
+GTire.Version = "1.1.0"
 
 GTire.MODE_REAL, GTire.MODE_SIMPLE, GTire.MODE_HOLO = 0, 1, 2
 GTire.DEFAULT_ANGVEL = 90000 -- deg/s; stock gmod cap is ~7272, which limits a 16.6u wheel to ~122 km/h
@@ -12,6 +12,8 @@ GTire.TREAD_SHARE, GTire.TREAD_MIN, GTire.TREAD_MAX = 0.5, 0.25, 1
 GTire.REBOUND = 0.6 -- share of k*x the compressed spring pushes with while extending (rubber hysteresis)
 GTire.REBOUND_V = 10 -- extension speed (u/s) where the full REBOUND share applies, ramped in below it
 GTire.TENSION = 0.25 -- share of radial impulse the stretched carcass may pull with
+
+GTire.SEG_MIN, GTire.SEG_MAX = 12, 128 -- drawn mesh segments around the circumference
 
 -- Sidewall (rubber) height of a tire: `aspect` is a share of the radius, so the rim keeps its size whatever the width.
 -- The 0.65 keeps the old default look (0.55 of a 10.8 wide, 16.6 radius tire).
@@ -26,6 +28,13 @@ CreateConVar("gtire_maxangvel", tostring(GTire.DEFAULT_ANGVEL), {FCVAR_ARCHIVE, 
 CreateConVar("gtire_squeal", "1", {FCVAR_ARCHIVE, FCVAR_REPLICATED}, "Enable tire squeal sounds.")
 CreateConVar("gtire_hullsides", "0", {FCVAR_ARCHIVE, FCVAR_REPLICATED},
 	"Collision hull sides per tire (0 = auto, else 32-128). Experimental: round convex shapes in Source physics tend to creep/roll on their own; more sides make it less likely, not gone.")
+
+CreateConVar("gtire_segments_max", "64", {FCVAR_ARCHIVE, FCVAR_REPLICATED},
+	"Most mesh segments per tire a client may draw with (12-128). Each client caps it further with gtire_segmentcap.")
+
+function GTire.MaxSegments()
+	return math.Clamp(GetConVar("gtire_segments_max"):GetInt(), GTire.SEG_MIN, GTire.SEG_MAX)
+end
 
 AddCSLuaFile("gtire/cl_mesh.lua")
 AddCSLuaFile("gtire/cl_lang.lua")

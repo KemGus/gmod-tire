@@ -42,6 +42,11 @@ function ENT:SetupDataTables()
 	-- advanced, soft tires: the tread body's mass and inertia, as a share of the tire's, on top of the hub's
 	ranged(self, "Float", 7, "TreadShare", {KeyName = "treadshare", Edit = {type = "Float", order = 13, min = GTire.TREAD_MIN, max = GTire.TREAD_MAX, category = "Advanced"}})
 
+	-- drawing only: the hub, its mass and its collisions stay
+	self:NetworkVar("Bool", 3, "HideRim",   {KeyName = "hiderim",   Edit = {type = "Boolean", title = "Hide rim", order = 14, category = "Render"}})
+	ranged(self, "Int",  1, "Segments", {KeyName = "segments", Edit = {type = "Int", title = "Mesh segments", order = 15, min = GTire.SEG_MIN, max = GTire.SEG_MAX, category = "Render"}})
+	self:NetworkVar("Bool", 4, "Squeal",  {KeyName = "squeal",  Edit = {type = "Boolean", title = "Squeal sounds", order = 16, category = "Sound"}})
+
 	if SERVER then
 		self:SetRadius(16.6) self:SetWidth(10.8) self:SetAspect(0.55)
 		self:SetMode(0) self:SetPressure(0.6) self:SetSoftness(1) self:SetTireMass(40)
@@ -49,6 +54,8 @@ function ENT:SetupDataTables()
 		self:SetAutoFit(true)
 		self:SetTreadShare(GTire.TREAD_SHARE)
 		self:SetAxleDir(Vector(0, 1, 0))
+		self:SetSegments(32)
+		self:SetSqueal(true)
 		self:SetRubberColor(Vector(0.22, 0.22, 0.23)) self:SetRimColor(Vector(0.62, 0.64, 0.67))
 		for _, n in ipairs({"Radius", "Width", "Aspect", "Mode", "TireMass", "Spherical", "Soft", "AutoFit", "Softness", "TreadShare"}) do
 			self:NetworkVarNotify(n, function() self:QueueRebuild() end)

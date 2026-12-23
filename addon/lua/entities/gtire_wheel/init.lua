@@ -925,7 +925,7 @@ function ENT:Think()
 	end
 	self._slip = Lerp(0.35, self._slip or 0, slip)
 	if math.abs(self._slip - self:GetSlip()) > 0.02 then self:SetSlip(self._slip) end
-	if self._slip > 0.12 then
+	if self._slip > 0.12 and self:GetSqueal() then
 		if not self._snd then self._snd = CreateSound(self, SKID[2]) self._snd:PlayEx(0, 100) end
 		self._snd:ChangeVolume(math.min(1, self._slip * 1.3), 0.05)
 		self._snd:ChangePitch(math.Clamp(80 + self._slip * 40 + 200 / math.max(r, 6), 60, 160), 0.05)

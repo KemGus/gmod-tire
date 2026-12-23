@@ -9,7 +9,7 @@ TOOL.Name = "#tool.gtire.name"
 TOOL.ClientConVar = {
 	radius = "16.6", width = "10.8", aspect = "0.55", mass = "40",
 	pressure = "0.6", softness = "1", mode = "0", spherical = "0", soft = "0", autofit = "1",
-	treadshare = tostring(GTire.TREAD_SHARE),
+	treadshare = tostring(GTire.TREAD_SHARE), axis = "0", hiderim = "0", segments = "32", wheelsqueal = "1",
 	stack_count = "1", stack_dir = "0", stack_gap = "0", stack_weld = "1",
 }
 
@@ -25,8 +25,13 @@ end
 function TOOL:Apply(e)
 	local r, w = limits(self:GetClientNumber("radius"), self:GetClientNumber("width"))
 	e:SetRadius(r) e:SetWidth(w)
-	e:SetAspect(math.Clamp(self:GetClientNumber("aspect"), 0.1, 1))
 	e:SetTireMass(math.Clamp(self:GetClientNumber("mass"), 0.5, 5000))
+	self:ApplyFeel(e)
+end
+
+-- The settings a tire that replaces a prop takes from the tool too; its size and mass are the prop's.
+function TOOL:ApplyFeel(e)
+	e:SetAspect(math.Clamp(self:GetClientNumber("aspect"), 0.1, 1))
 	e:SetPressure(math.Clamp(self:GetClientNumber("pressure"), 0, 1))
 	e:SetSoftness(math.Clamp(self:GetClientNumber("softness"), 0, 2))
 	e:SetMode(math.Clamp(math.floor(self:GetClientNumber("mode")), 0, 2))
@@ -34,6 +39,9 @@ function TOOL:Apply(e)
 	e:SetSoft(self:GetClientNumber("soft") ~= 0)
 	e:SetAutoFit(self:GetClientNumber("autofit") ~= 0)
 	e:SetTreadShare(math.Clamp(self:GetClientNumber("treadshare"), GTire.TREAD_MIN, GTire.TREAD_MAX))
+	e:SetHideRim(self:GetClientNumber("hiderim") ~= 0)
+	e:SetSegments(math.Clamp(math.floor(self:GetClientNumber("segments")), GTire.SEG_MIN, GTire.SEG_MAX))
+	e:SetSqueal(self:GetClientNumber("wheelsqueal") ~= 0)
 end
 
 -- Prop protection only learns owners from the PlayerSpawned* hooks, which a tool-made entity never fires. Without an
@@ -68,16 +76,34 @@ local function sphereMod(prop)
 	return d and d.enabled and d or nil
 end
 
--- Size of a wheel-like prop: axle = smallest extent, radius = half the larger of the other two.
+local AXIS_FACE = 4
+
+-- The prop axis (1-3 = x, y, z) the player picked for the axle in the tool, nil to let measure() find it. AXIS_FACE is
+-- the one closest to the normal of the face aimed at.
+function TOOL:PickedAxis(tr)
+	local pick = math.floor(self:GetClientNumber("axis"))
+	if pick ~= AXIS_FACE then return pick >= 1 and pick <= 3 and pick or nil end
+	local ang = tr.Entity:GetAngles()
+	local best, ai = -1
+	for i, dir in ipairs({ang:Forward(), ang:Right(), ang:Up()}) do
+		local d = math.abs(dir:Dot(tr.HitNormal))
+		if d > best then best, ai = d, i end
+	end
+	return ai
+end
+
+-- Size of a wheel-like prop: axle = smallest extent unless `ai` names it, radius = half the larger of the other two.
 -- Axle and width come from the model, not the collision bounds: makespherical (and anything else that swaps in a
 -- sphere) overwrites those with a cube, which reads as a tire as wide as it is tall on a random axle.
-local function measure(prop)
+local function measure(prop, ai)
 	local mn, mx = prop:GetModelBounds()
 	if not mn then mn, mx = prop:OBBMins(), prop:OBBMaxs() end
 	local ext = mx - mn
-	local ai = 1
-	if ext.y < ext[ai] then ai = 2 end
-	if ext.z < ext[ai] then ai = 3 end
+	if not ai then
+		ai = 1
+		if ext.y < ext[ai] then ai = 2 end
+		if ext.z < ext[ai] then ai = 3 end
+	end
 	local o = {}
 	for i = 1, 3 do if i ~= ai then o[#o + 1] = ext[i] end end
 	local axis = Vector() axis[ai] = 1
@@ -99,9 +125,10 @@ local function rollRadius(prop, ai, sph)
 	return r > 0 and r or nil
 end
 
--- Replace `prop` with a tire of the same size, same pose, same constraints.
-function GTire.Replace(prop, template, ply)
-	local r, w, axis, centerL, roundness, ai = measure(prop)
+-- Replace `prop` with a tire of the same size, same pose, same constraints. `axisIndex` (1-3) is the prop axis it turns
+-- about, nil for the thinnest.
+function GTire.Replace(prop, template, ply, axisIndex)
+	local r, w, axis, centerL, roundness, ai = measure(prop, axisIndex)
 	-- a made-spherical wheel keeps its sphere, at the radius the player picked for it
 	local sph = sphereMod(prop)
 	local rr, sphOn = rollRadius(prop, ai, sph)
@@ -258,16 +285,7 @@ function TOOL:RightClick(tr)
 	if CLIENT then return true end
 	local ply = self:GetOwner()
 	if not ply:CheckLimit("gtire_wheel") then return false end
-	local e, roundness = GTire.Replace(prop, function(e)
-		e:SetAspect(math.Clamp(self:GetClientNumber("aspect"), 0.1, 1))
-		e:SetPressure(math.Clamp(self:GetClientNumber("pressure"), 0, 1))
-		e:SetSoftness(math.Clamp(self:GetClientNumber("softness"), 0, 2))
-		e:SetMode(math.Clamp(math.floor(self:GetClientNumber("mode")), 0, 2))
-		e:SetSpherical(self:GetClientNumber("spherical") ~= 0)
-		e:SetSoft(self:GetClientNumber("soft") ~= 0)
-		e:SetAutoFit(self:GetClientNumber("autofit") ~= 0)
-		e:SetTreadShare(math.Clamp(self:GetClientNumber("treadshare"), GTire.TREAD_MIN, GTire.TREAD_MAX))
-	end, ply)
+	local e, roundness = GTire.Replace(prop, function(e) self:ApplyFeel(e) end, ply, self:PickedAxis(tr))
 	if not IsValid(e) then return false end
 	if roundness > 0.25 then ply:ChatPrint("[GTire] that prop is not round (" .. math.floor(roundness * 100) .. "% off); used its larger dimension.") end
 	return true
@@ -282,14 +300,15 @@ function TOOL:Reload(tr)
 	if e:GetClass() == "gtire_wheel" then
 		for k, v in pairs({radius = e:GetRadius(), width = e:GetWidth(), aspect = e:GetAspect(), mass = e:GetTireMass(),
 			pressure = e:GetPressure(), softness = e:GetSoftness(), mode = e:GetMode(), spherical = e:GetSpherical() and 1 or 0, soft = e:GetSoft() and 1 or 0,
-			autofit = e:GetAutoFit() and 1 or 0, treadshare = e:GetTreadShare()}) do
+			autofit = e:GetAutoFit() and 1 or 0, treadshare = e:GetTreadShare(),
+			hiderim = e:GetHideRim() and 1 or 0, segments = e:GetSegments(), wheelsqueal = e:GetSqueal() and 1 or 0}) do
 			ply:ConCommand("gtire_" .. k .. " " .. v)
 		end
 	else
-		local r, w = measure(e)
+		local r, w, _, _, _, ai = measure(e, self:PickedAxis(tr))
 		local sph = sphereMod(e)
 		local po = e:GetPhysicsObject()
-		ply:ChatPrint(string.format("[GTire] prop measures radius %.1f, width %.1f, mass %s%s (right click to replace)", r, w,
+		ply:ChatPrint(string.format("[GTire] prop measures radius %.1f, width %.1f, axle %s, mass %s%s (right click to replace)", r, w, ("XYZ"):sub(ai, ai),
 			IsValid(po) and string.format("%.1f", po:GetMass()) or "no physics",
 			sph and string.format("; made spherical, radius %.1f, the tire will keep that sphere", sph.radius or r) or ""))
 	end
@@ -298,6 +317,33 @@ end
 
 if SERVER then return end
 
+local PREVIEW = Color(90, 200, 255)
+
+-- Outline of the tire a right click would make of the prop aimed at, with its axle.
+function TOOL:DrawHUD()
+	local tr = LocalPlayer():GetEyeTrace()
+	local prop = tr.Entity
+	if not IsValid(prop) or prop:GetClass() ~= "prop_physics" then return end
+	local r, w, axis, center, _, ai = measure(prop, self:PickedAxis(tr))
+	r, w = limits(r, w)
+	local u, v = GTire.Basis(axis)
+	cam.Start3D()
+	for _, side in ipairs({-0.5 * w, 0.5 * w}) do
+		local last
+		for j = 0, 32 do
+			local th = j / 32 * 2 * math.pi
+			local p = prop:LocalToWorld(center + axis * side + u * (r * math.cos(th)) + v * (r * math.sin(th)))
+			if last then render.DrawLine(last, p, PREVIEW) end
+			last = p
+		end
+	end
+	local reach = axis * (w * 0.5 + r * 0.5)
+	render.DrawLine(prop:LocalToWorld(center - reach), prop:LocalToWorld(center + reach), color_white)
+	cam.End3D()
+	local at = prop:LocalToWorld(center + reach):ToScreen()
+	draw.SimpleTextOutlined("axle " .. ("XYZ"):sub(ai, ai), "DermaDefaultBold", at.x, at.y, color_white, TEXT_ALIGN_CENTER, TEXT_ALIGN_BOTTOM, 1, color_black)
+end
+
 concommand.Add("gtire_reset_advanced", function()
 	RunConsoleCommand("gtire_treadshare", tostring(GTire.TREAD_SHARE))
 end)
@@ -305,19 +351,6 @@ end)
 function TOOL.BuildCPanel(cp)
 	cp:Help("Left: spawn. Right: replace the wheel prop you aim at with a tire of the same size (constraints are moved over), or on a tire, stack copies of it. Reload: copy settings / measure a prop.")
 
-	local function warnText()
-		return GetConVar("gtire_raise_angvel"):GetBool() and string.format("WARNING: GTire raises the global physics angular velocity cap to %d deg/s (stock ~7272) so fast wheels do not hit it. This affects all physics objects. Console: gtire_raise_angvel 0 to opt out (wheels above ~122 km/h will then be capped).", GetConVar("gtire_maxangvel"):GetInt())
-			or "Angular velocity cap is NOT raised (gtire_raise_angvel 0): wheels are limited to the stock cap (~122 km/h for a 16-unit wheel)."
-	end
-	-- the panel's own help label sizes wrapped text to its width; a hand-made one came out too tall or cut off
-	local warn = cp:Help(warnText())
-	warn:SetTextColor(Color(255, 170, 0))
-	local think = warn.Think
-	function warn:Think()
-		if think then think(self) end
-		local txt = warnText()
-		if self:GetText() ~= txt then self:SetText(txt) end
-	end
 
 	local presets = {
 		["Tiny (r 8)"]       = {gtire_radius = 8,    gtire_width = 5,    gtire_aspect = 0.5,  gtire_mass = 8},
@@ -337,10 +370,26 @@ function TOOL.BuildCPanel(cp)
 	cp:NumSlider("Softness", "gtire_softness", 0, 2, 2)
 	local combo = cp:ComboBox("Mode", "gtire_mode")
 	combo:AddChoice("Realistic (flexing tire)", 0) combo:AddChoice("Simplified (HL2 tire model)", 1)
+	cp:CheckBox("Squeal sounds", "gtire_wheelsqueal")
+	cp:CheckBox("Hide rim", "gtire_hiderim")
+	cp:ControlHelp("Draws only the rubber, so a custom rim (e.g. Prop2Mesh) can be fitted. Physics are unchanged.")
+	local segs = cp:NumSlider("Mesh segments", "gtire_segments", GTire.SEG_MIN, GTire.MaxSegments(), 0)
+	local think = segs.Think
+	function segs:Think()
+		if think then think(self) end
+		if self:GetMax() ~= GTire.MaxSegments() then self:SetMax(GTire.MaxSegments()) end
+	end
+	cp:ControlHelp("How many segments the rubber mesh is drawn with - more looks rounder, draws slower.")
+	local axle = cp:ComboBox("Replace: axle", "gtire_axis")
+	axle:SetSortItems(false)
+	axle:AddChoice("Automatic (thinnest side)", 0)
+	axle:AddChoice("Prop X", 1) axle:AddChoice("Prop Y", 2) axle:AddChoice("Prop Z", 3)
+	axle:AddChoice("The face I aim at", AXIS_FACE)
+	cp:ControlHelp("Which way the wheel spins after replacement. The outline on the prop previews it.")
 	cp:CheckBox("Spherical collider (makespherical)", "gtire_spherical")
-	cp:ControlHelp("On: sphere of the tire radius. Rolls cleanest at very high speed, but it is as wide as it is tall and will jam against car bodies. Off: barrel hull with the real tire width (use this for cars).")
+	cp:ControlHelp("On: sphere of the tire radius. Rolls cleanest at very high speed, but it is as wide as it is tall. Off: barrel hull with the real tire width (use this for cars).")
 	cp:CheckBox("Physically soft (sprung tread)", "gtire_soft")
-	cp:ControlHelp("The tread is a separate body on a spring around a rim-sized hub, so curbs and bumps are absorbed. Pressure and Softness set how much; when fully compressed the rim bottoms out. Off, the tire is rigid and Pressure and Softness do nothing.")
+	cp:ControlHelp("The tread is a separate body on a spring around a rim-sized hub, so curbs and bumps are absorbed. Pressure and Softness set how much; when fully compressed the rim bottoms out. Off, the tire is rigid and Pressure and Softness do nothing. Made for wheels under load: a loose soft tire in the air hangs its rubber below the rim and collides there, not where it is drawn.")
 	cp:CheckBox("Auto-fit spring to the vehicle", "gtire_autofit")
 	cp:ControlHelp("Soft tires: the spring is sized for the weight each tire really carries on the vehicle it is on (kept up to date as parts are added or removed), so any car sits on its tires the same way. Off: sized for 10x the tire mass.")
 

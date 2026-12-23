@@ -3,7 +3,7 @@ include("shared.lua")
 local M = GTire.Mesh
 local cvLod  = CreateClientConVar("gtire_lod_dist", "1100", true, false, "Distance beyond which a normal (r 16.6) tire draws as the HL2 tire model; scales with tire radius.")
 local cvForce = CreateClientConVar("gtire_force_simple", "0", true, false, "Always draw the simplified tire model.")
-local cvSegs = CreateClientConVar("gtire_segments", "32", true, false, "Tire mesh segments around the circumference (12..64).")
+local cvSegs = CreateClientConVar("gtire_segmentcap", "128", true, false, "Most mesh segments this PC draws per tire, however round the builder made them (never above the server's gtire_segments_max).")
 local cvMarker = CreateClientConVar("gtire_spin_marker", "1", true, false, "Draw a coloured spoke on the rim so wheel rotation is visible.")
 local MARKER_COL = Color(255, 140, 0)
 -- ambient cube faces in render.SetModelLighting order: +x, -x, +y, -y, +z, -z
@@ -11,24 +11,24 @@ local LIGHT_DIRS = {Vector(1, 0, 0), Vector(-1, 0, 0), Vector(0, 1, 0), Vector(0
 local SIMPLE_MODEL = "models/props_vehicles/carparts_wheel01a.mdl"
 local LOD_REF_R = 16.6
 
-function ENT:Initialize()
-	self._s, self._b = {}, {}
-	self:RefreshBounds()
+-- Most mesh segments this PC will draw per tire: its own cap, within what the server allows.
+function GTire.Segments()
+	return math.Clamp(cvSegs:GetInt(), GTire.SEG_MIN, GTire.MaxSegments())
 end
 
-local function boundsKey(self)
-	return table.concat({self:GetRadius(), self:GetWidth(), self:GetAspect(), tostring(self:GetSpherical()), self:GetMode(), tostring(self:GetAxleDir())}, "|")
+function ENT:Initialize()
+	self:RefreshBounds()
 end
 
 function ENT:RefreshBounds()
 	local r, w = self:GetRadius(), self:GetWidth()
 	local e = math.max(r, w) * 1.2
 	self:SetRenderBounds(Vector(-e, -e, -e), Vector(e, e, e))
-	self._bk = boundsKey(self)
+	self._br, self._bw = r, w
 end
 
 function ENT:Think()
-	if self._bk ~= boundsKey(self) then self:RefreshBounds() end
+	if self._br ~= self:GetRadius() or self._bw ~= self:GetWidth() then self:RefreshBounds() end
 end
 
 local function simpleEnt(self)
@@ -46,8 +46,14 @@ local function simpleEnt(self)
 	return cs
 end
 
+local function unbake(f)
+	for _, m in pairs(f.baked or {}) do if m:IsValid() then m:Destroy() end end
+	f.baked = nil
+end
+
 function ENT:OnRemove()
 	if IsValid(self._cs) then self._cs:Remove() end
+	if self._flex then unbake(self._flex) self._flex = nil end
 end
 
 local function drawSimple(self, m, alpha)
@@ -77,104 +83,161 @@ local function colorOf(v, mat)
 	render.SetColorModulation(1, 1, 1)
 end
 
+-- What the flex traces ignore: the tire, tread rings, and props the tire never touches (no-collided to it, or with
+-- their collisions turned off). A soft tire's ring sits around the hub, and hitting it squashed the drawn tire.
+local function flexFilter(self)
+	local ncs = self:GetNWString("gtire_nc")
+	if self._ncs == ncs then return self._filter end
+	local nc = {}
+	for id in ncs:gmatch("%d+") do nc[tonumber(id)] = true end
+	self._ncs = ncs
+	self._filter = function(e)
+		if e == self or nc[e:EntIndex()] or e:GetClass() == "gtire_tread" then return false end
+		local cg = e:GetCollisionGroup()
+		return cg ~= COLLISION_GROUP_WORLD and cg ~= COLLISION_GROUP_DEBRIS and cg ~= COLLISION_GROUP_IN_VEHICLE
+	end
+	return self._filter
+end
+
+local STILL = 0.001 -- a segment that moves less than this between two looks is not moving
+local PARKED_CHECK = 0.1 -- s between looks around a tire at rest: something may be put against it or taken away
+local BAKE_AFTER = 0.3 -- s at rest before the bent shape becomes an IMesh of its own
+
+local tr = {}
+local trace = {mask = MASK_SOLID, output = tr}
+
+-- How far each segment is pressed in (s, 1 = not at all) and how much its sidewall bulges (b), from traces around the
+-- lower part of the tire: once a frame, and at rest only every PARKED_CHECK. Returns nothing when nothing is bent.
+local function updateFlex(self, m, r, w, asp, N)
+	local f = self._flex
+	if not f or f.N ~= N or f.r ~= r or f.w ~= w or f.asp ~= asp then
+		if f then unbake(f) end
+		f = {N = N, r = r, w = w, asp = asp, s = {}, b = {}, raw = {}, new = {}, since = 0, look = 0,
+			rubber = M.Shape("rubber", r, w, asp), liner = M.Shape("liner", r, w, asp),
+			pos = Vector(), fwd = Vector(), up = Vector()}
+		self._flex = f
+	end
+	if f.frame == FrameNumber() then return f.bent and f end
+	f.frame = FrameNumber()
+
+	local now, pressure = CurTime(), self:GetPressure()
+	local hub, fwd, up = m:GetTranslation(), m:GetForward(), m:GetUp()
+	local moved = hub:DistToSqr(f.pos) > 1e-4 or fwd:DistToSqr(f.fwd) > 1e-6 or up:DistToSqr(f.up) > 1e-6
+		or f.pressure ~= pressure
+	if f.settled and not moved and now < f.look then return f.bent and f end
+	f.pos, f.fwd, f.up, f.pressure, f.look = hub, fwd, up, pressure, now + PARKED_CHECK
+
+	local raw, new, s, b, rr = f.raw, f.new, f.s, f.b, f.rubber.rr
+	local C, S = M.Trig(N)
+	local fz, uz = fwd.z, up.z
+	trace.filter = flexFilter(self)
+	for j = 1, N do
+		local c, sn = C[j - 1], S[j - 1]
+		local want = 1
+		-- Only the lower part of the tire flexes. Above that the traces find the car's own wheel arches and body,
+		-- which the tire never actually touches (they are no-collided), and the tire drew squashed from the top.
+		if c * fz + sn * uz < -0.2 then
+			-- from the rim out: builds park plates and joints inside the wheel (no-collided, so the tire never
+			-- touches them), and a trace from the hub found those and drew the tire squashed up to the rim
+			local dir = fwd * c + up * sn
+			trace.start, trace.endpos = hub + dir * rr, hub + dir * r
+			util.TraceLine(trace)
+			if tr.Hit and not tr.StartSolid then want = math.max(tr.Fraction, 0.05) end
+		end
+		raw[j] = want
+	end
+	-- smooth neighbours so the contact patch is round
+	local change, bent = 0, false
+	for j = 1, N do
+		local t = 0.25 * raw[(j - 2) % N + 1] + 0.5 * raw[j] + 0.25 * raw[j % N + 1]
+		local prev = s[j] or t
+		new[j] = prev + (t - prev) * 0.6
+		change = math.max(change, math.abs(new[j] - prev))
+		if new[j] < 0.995 then bent = true end
+	end
+	f.settled = not moved and change < STILL
+	if not f.settled then unbake(f) f.since = now end
+	-- a baked mesh keeps the shape it was baked with
+	if not f.baked then
+		local bulge = (1 - pressure * 0.8) * 0.9
+		for j = 1, N do s[j], b[j] = new[j], (1 - new[j]) * bulge end
+		f.bent = bent
+	end
+	return f.bent and f
+end
+
+local function drawZone(zone, f, r, w, asp, N)
+	if not f or zone == "rim" then
+		render.SetMaterial(M.Mat[zone])
+		return M.GetStatic(zone, r, w, asp, N):Draw()
+	end
+	if not f.baked and f.settled and CurTime() - f.since > BAKE_AFTER then f.baked = {} end
+	if not f.baked then return M.DrawDeformed(f[zone], N, f.s, f.b) end
+	f.baked[zone] = f.baked[zone] or M.Bake(zone, r, w, asp, N, f.s, f.b)
+	render.SetMaterial(M.Mat[zone])
+	f.baked[zone]:Draw()
+end
+
+local LIGHT_EVERY = 0.05 -- s between light samples
+
+-- The mesh is not a model, so the engine never sets up lighting for it: it drew with whatever the last model
+-- drawn left behind, and was black from most angles. Light it from the map at the hub instead.
+local function light(self, pos)
+	local now = RealTime()
+	if now > (self._lightT or 0) then
+		self._light, self._lightT = self._light or {}, now + LIGHT_EVERY
+		for i, d in ipairs(LIGHT_DIRS) do self._light[i] = render.ComputeLighting(pos, d) + render.ComputeDynamicLighting(pos, d) end
+	end
+	for i, c in ipairs(self._light) do render.SetModelLighting(i - 1, c.x, c.y, c.z) end
+end
+
 function ENT:Draw()
 	local r, w, asp = self:GetRadius(), self:GetWidth(), self:GetAspect()
 	local mode = self:GetMode()
-	local m = self:GetWorldTransformMatrix() * M.AxleMatrix(Vector(0, 1, 0), self:GetAxleDir())
+	local ax = self:GetAxleDir()
+	if self._axle ~= ax then self._axle, self._axleM = ax, M.AxleMatrix(Vector(0, 1, 0), self:GetAxleLocal()) end
+	local m = self:GetWorldTransformMatrix() * self._axleM
 	local dist = EyePos():Distance(self:GetPos())
 	-- The LOD distance is for a normal (r 16.6) tire and scales with the size, so a tire switches at the same size on
 	-- screen. It used to be added to r * 25, which on a big tire was most of it: the slider barely moved the switch.
 	local lod = cvLod:GetFloat() * math.max(r, 8) / LOD_REF_R
 	local simple = mode == GTire.MODE_SIMPLE or cvForce:GetBool() or dist > lod
+	local holo = mode == GTire.MODE_HOLO
+	local noRim = self:GetHideRim()
 
-	if simple then
-		drawSimple(self, m, mode == GTire.MODE_HOLO and 0.4 or nil)
+	-- the simplified model has a rim built in, so without one the coarsest mesh stands in for it
+	if simple and not noRim then
+		drawSimple(self, m, holo and 0.4 or nil)
 		return
 	end
 
-	local N = math.Clamp(math.floor(cvSegs:GetInt()), 12, 64)
-	if dist > lod * 0.5 then N = math.max(12, math.floor(N / 2)) end
-	local holo = mode == GTire.MODE_HOLO
-	local k = (1 - self:GetPressure()) * self:GetSoftness() * 0.16
+	local ws = self:GetSegments()
+	if ws < GTire.SEG_MIN then ws = 32 end -- dupes from before per-wheel segments
+	local N = math.min(ws, GTire.Segments())
+	if simple then N = GTire.SEG_MIN elseif dist > lod * 0.5 then N = math.max(GTire.SEG_MIN, math.floor(N / 2)) end
 	-- Draw at the real radius. An inflated mesh stuck out above the tire into whatever sits over the wheel
-	-- (a base plate, the body) and looked cut flat there; the flex below shows the compression instead.
-	local rv = r
-
-	-- flex: trace around the tire; segments reaching further than the contact distance get compressed
-	local deformed = false
-	if not holo and k > 0.001 then
-		local hub = m:GetTranslation()
-		local fwd, up = m:GetForward(), m:GetUp()
-		local prof, rr, h = M.Profiles(rv, w, asp)
-		local s, b = self._s, self._b
-		-- a soft tire's tread ring sits around the hub; hitting it squashed the drawn tire up off the ground
-		-- and props the tire never touches: no-collided to it, or with their collisions turned off
-		local ncs = self:GetNWString("gtire_nc")
-		if self._ncs ~= ncs then
-			self._ncs, self._nc = ncs, {}
-			for id in ncs:gmatch("%d+") do self._nc[tonumber(id)] = true end
-		end
-		local nc = self._nc
-		local filter = function(e)
-			if e == self or e:GetClass() == "gtire_tread" or nc[e:EntIndex()] then return false end
-			local cg = e:GetCollisionGroup()
-			return cg ~= COLLISION_GROUP_WORLD and cg ~= COLLISION_GROUP_DEBRIS and cg ~= COLLISION_GROUP_IN_VEHICLE
-		end
-		-- Only the lower part of the tire flexes. Above that the traces find the car's own wheel arches and body,
-		-- which the tire never actually touches (they are no-collided), and the tire drew squashed from the top.
-		local down = -vector_up
-		for j = 0, N - 1 do
-			local th = j / N * 2 * math.pi
-			local dir = fwd * math.cos(th) + up * math.sin(th)
-			local want = 1
-			if dir:Dot(down) > 0.2 then
-				-- from the rim out: builds park plates and joints inside the wheel (no-collided, so the tire never
-				-- touches them), and a trace from the hub found those and drew the tire squashed up to the rim
-				local tr = util.TraceLine({start = hub + dir * rr, endpos = hub + dir * rv, filter = filter, mask = MASK_SOLID})
-				if tr.Hit and not tr.StartSolid then want = math.max(tr.Fraction, 0.05) end
-			end
-			s[j + 1] = want
-		end
-		-- smooth neighbours so the contact patch is round, then derive sidewall bulge
-		local t = {}
-		for j = 1, N do t[j] = 0.25 * s[(j - 2) % N + 1] + 0.5 * s[j] + 0.25 * s[j % N + 1] end
-		local flex = (1 - self:GetPressure() * 0.8)
-		for j = 1, N do
-			local prev = self._sp and self._sp[j] or t[j]
-			s[j] = Lerp(0.6, prev, t[j])
-			b[j] = (1 - s[j]) * flex * 0.9
-			if s[j] < 0.995 then deformed = true end
-		end
-		self._sp = table.Copy(s)
-	end
+	-- (a base plate, the body) and looked cut flat there; the flex shows the compression instead.
+	local f = not holo and not simple and (1 - self:GetPressure()) * self:GetSoftness() * 0.16 > 0.001
+		and updateFlex(self, m, r, w, asp, N)
 
 	cam.PushModelMatrix(m)
-	-- The mesh is not a model, so the engine never sets up lighting for it: it drew with whatever the last model
-	-- drawn left behind, and was black from most angles. Light it from the map at the hub instead.
-	local pos = m:GetTranslation()
 	render.SuppressEngineLighting(true)
-	for i, d in ipairs(LIGHT_DIRS) do
-		local c = render.ComputeLighting(pos, d) + render.ComputeDynamicLighting(pos, d)
-		render.SetModelLighting(i - 1, c.x, c.y, c.z)
-	end
-	local blend = holo and 0.45 or 1
-	render.SetBlend(blend)
+	light(self, m:GetTranslation())
+	render.SetBlend(holo and 0.45 or 1)
 	colorOf(self:GetRubberColor(), M.Mat.rubber)
-	if deformed then
-		M.DrawDeformed(rv, w, asp, N, self._s, self._b)
+	drawZone("rubber", f, r, w, asp, N)
+	if noRim then
+		drawZone("liner", f, r, w, asp, N)
 	else
-		render.SetMaterial(M.Mat.rubber)
-		M.GetStatic("rubber", rv, w, asp, N):Draw()
+		colorOf(self:GetRimColor(), M.Mat.rim)
+		drawZone("rim", f, r, w, asp, N)
 	end
-	colorOf(self:GetRimColor(), M.Mat.rim)
-	render.SetMaterial(M.Mat.rim)
-	M.GetStatic("rim", rv, w, asp, N):Draw()
 	render.SetColorModulation(1, 1, 1)
 	render.SetBlend(1)
 	render.SuppressEngineLighting(false)
-	if cvMarker:GetBool() then
+	if cvMarker:GetBool() and not noRim then
 		-- spin marker: a bright spoke on each rim face, so rotation is visible
-		local _, rr = M.Profiles(rv, w, asp)
+		local rr = r - GTire.SidewallHeight(r, asp)
 		local t = math.max(rr * 0.06, 0.3)
 		render.SetColorMaterial()
 		for _, y in ipairs({-0.3 * w, 0.3 * w}) do
